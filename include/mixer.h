@@ -370,6 +370,41 @@ waveform_t* mixer_ch_playing_waveform(int ch);
 void mixer_ch_set_limits(int ch, int max_bits, float max_frequency, int max_buf_sz);
 
 /**
+ * @brief Lend a channel the memory for its sample buffer.
+ *
+ * By default the mixer allocates a channel's sample buffer (and, for a codec
+ * that keeps one, its decoder state) on the heap the first time the channel
+ * plays a streamed waveform, and keeps it until the channel's limits change or
+ * the mixer closes. A program that keeps the heap for other uses can instead
+ * hand the channel memory it manages itself — from a pool, and only while the
+ * channel is needed: the channel then plays from that memory and never
+ * allocates or frees it.
+ *
+ * The memory must be in the uncached segment (UncachedAddr), 16-byte
+ * aligned, and at least #mixer_ch_buffer_need bytes for every waveform the
+ * channel will play: mixer_ch_play asserts otherwise. Stereo VADPCM, which
+ * needs a second ring on the next channel, cannot play from lent memory.
+ *
+ * Pass NULL to take the loan back: the channel lets go of the memory (it may
+ * be reused as soon as this returns) and allocates its own buffer again on
+ * its next play. The channel must not be playing.
+ *
+ * @param[in]   ch              Channel index
+ * @param[in]   uncached_mem    The memory, or NULL to return to the mixer's own
+ * @param[in]   nbytes          Its size in bytes
+ */
+void mixer_ch_set_buffer(int ch, void *uncached_mem, int nbytes);
+
+/**
+ * @brief How many bytes of sample buffer channel `ch` needs to play `wave`.
+ *
+ * What #mixer_ch_play would allocate for it (0 for a resident waveform), with
+ * the channel's current limits and the audio configuration of #audio_init:
+ * the size #mixer_ch_set_buffer memory must have.
+ */
+int mixer_ch_buffer_need(int ch, waveform_t *wave);
+
+/**
  * @brief Throttle the mixer by specifying the maximum number of samples
  *        it can generate.
  * 

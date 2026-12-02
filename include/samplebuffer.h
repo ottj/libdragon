@@ -283,6 +283,12 @@ void samplebuffer_dma_wait(samplebuffer_t *buf);
  */
 void samplebuffer_close(samplebuffer_t *buf);
 
+/**
+ * Close the sample buffer without freeing its memory: for a buffer whose
+ * memory belongs to the caller (see #mixer_ch_set_buffer).
+ */
+void samplebuffer_detach(samplebuffer_t *buf);
+
 #ifdef __cplusplus
 }
 #endif

@@ -178,6 +178,11 @@ void samplebuffer_close(samplebuffer_t *buf) {
 	memset(buf, 0, sizeof(samplebuffer_t));
 }
 
+void samplebuffer_detach(samplebuffer_t *buf) {
+	samplebuffer_dma_wait(buf);
+	memset(buf, 0, sizeof(samplebuffer_t));
+}
+
 /** Physical slot for relative index `rel` (0 = wpos). */
 static inline int samplebuffer_slot(const samplebuffer_t *buf, int rel) {
 	return (buf->head + rel) % buf->size;

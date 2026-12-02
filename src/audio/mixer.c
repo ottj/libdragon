@@ -244,6 +244,10 @@ static struct {
 	uint32_t poll_round[MIXER_POLL_LOOKAHEAD];  ///< Last round of each recent poll
 	uint32_t poll_count;    ///< Polls done so far (indexes #poll_round)
 
+	void *ext_buf[MIXER_MAX_CHANNELS];  ///< Caller-owned sample memory (#mixer_ch_set_buffer), or NULL
+	int ext_bytes[MIXER_MAX_CHANNELS];  ///< Its size in bytes
+	uint32_t ext_live;      ///< Channels whose ring currently sits in their ext_buf
+
 } Mixer;
 
 uint32_t __mixer_overlay_id;
@@ -441,6 +445,21 @@ void mixer_set_vol(float vol) {
 	Mixer.vol = vol;
 }
 
+/**
+ * Release a channel's sample ring: free it, or, when it sits in memory the
+ * caller lent the channel (#mixer_ch_set_buffer), only forget it.
+ */
+static void ch_buf_close(int ch)
+{
+	samplebuffer_t *sbuf = &Mixer.ch_buf[ch];
+	if (Mixer.ext_live & (1u << ch)) {
+		samplebuffer_detach(sbuf);
+		Mixer.ext_live &= ~(1u << ch);
+	} else {
+		samplebuffer_close(sbuf);
+	}
+}
+
 void mixer_close(void) {
 	assert(mixer_initialized());
 
@@ -457,7 +476,9 @@ void mixer_close(void) {
 			c->codec_state = NULL;
 		}
 		if (samplebuffer_is_inited(&Mixer.ch_buf[i]))
-			samplebuffer_close(&Mixer.ch_buf[i]);
+			ch_buf_close(i);
+		Mixer.ext_buf[i] = NULL;
+		Mixer.ext_bytes[i] = 0;
 	}
 
 	if (Mixer.vstates) {
@@ -877,19 +898,19 @@ void mixer_ch_play(int ch, waveform_t *wave)
 		// (mixer_ch_set_limits frees just the primary ring).
 		if (!was_stereo_vadpcm || !samplebuffer_is_inited(sbuf)) {
 			rspq_highpri_sync();
-			samplebuffer_close(sbuf);
-			samplebuffer_close(&Mixer.ch_buf[ch+1]);
+			ch_buf_close(ch);
+			ch_buf_close(ch+1);
 		}
 	} else if (!resident) {
 		// Leaving stereo VADPCM: release the secondary ring, or the next stereo
 		// VADPCM would find it allocated but still holding the previous stream.
 		if (was_stereo_vadpcm) {
 			rspq_highpri_sync();
-			samplebuffer_close(&Mixer.ch_buf[ch+1]);
+			ch_buf_close(ch+1);
 		}
 		if (wave->channels == 2 && !(c->flags & CH_FLAGS_STEREO_ALLOC)) {
 			rspq_highpri_sync();
-			samplebuffer_close(sbuf);
+			ch_buf_close(ch);
 		}
 	}
 	// Check if the sample / state buffer is big enough for this waveform.
@@ -904,8 +925,8 @@ void mixer_ch_play(int ch, waveform_t *wave)
 		need = ROUND_UP(need, 16);
 		if (sbuf->capacity_bytes < need || sbuf->state_size < wave->state_size) {
 			rspq_highpri_sync();
-			samplebuffer_close(sbuf);
-			if (stereo_vadpcm) samplebuffer_close(&Mixer.ch_buf[ch+1]);
+			ch_buf_close(ch);
+			if (stereo_vadpcm) ch_buf_close(ch+1);
 		}
 	}
 
@@ -915,8 +936,21 @@ void mixer_ch_play(int ch, waveform_t *wave)
 		size += mixer_margin_bytes(wave, ub);
 		size = ROUND_UP(size, 16);
 		int state_size = ROUND_UP(wave->state_size, 16);
-		void *ptr = malloc_uncached(size + state_size);
-		assertf(ptr, "Out of memory");
+		void *ptr;
+		if (Mixer.ext_buf[ch]) {
+			// The caller lent this channel its memory (#mixer_ch_set_buffer):
+			// play from it, never from the heap.
+			assertf(!stereo_vadpcm,
+				"mixer_ch_play: channel %d plays from a caller buffer, which holds no second ring for stereo VADPCM", ch);
+			assertf(size + state_size <= Mixer.ext_bytes[ch],
+				"mixer_ch_play: channel %d's buffer is %d bytes, this waveform needs %d (see mixer_ch_buffer_need)",
+				ch, Mixer.ext_bytes[ch], size + state_size);
+			ptr = Mixer.ext_buf[ch];
+			Mixer.ext_live |= 1u << ch;
+		} else {
+			ptr = malloc_uncached(size + state_size);
+			assertf(ptr, "Out of memory");
+		}
 		samplebuffer_init(sbuf, ptr, size, state_size);
 		if (stereo_vadpcm) {
 			assertf(ch != Mixer.num_channels-1, "cannot play stereo VADPCM on last channel");
@@ -1192,13 +1226,46 @@ void mixer_ch_set_limits(int ch, int max_bits, float max_frequency, int max_buf_
 	// We will reallocate it later lazily if needed.
 	if (samplebuffer_is_inited(&Mixer.ch_buf[ch])) {
 		rspq_highpri_sync();
-		samplebuffer_close(&Mixer.ch_buf[ch]);
+		ch_buf_close(ch);
 		// The waveform that was playing has to be configured again on the new
 		// buffer, so forget it: mixer_ch_play skips that work when it sees the
 		// same waveform it already has.
 		Mixer.channels[ch].wave_uuid = 0;
 		Mixer.channels[ch].flags &= ~CH_FLAGS_STEREO_ALLOC;
 	}
+}
+
+void mixer_ch_set_buffer(int ch, void *uncached_mem, int nbytes) {
+	assert(ch >= 0 && ch < Mixer.num_channels);
+	assertf(!mixer_ch_playing(ch), "mixer_ch_set_buffer: channel %d is playing", ch);
+	assertf(uncached_mem == NULL ||
+		(UncachedAddr(uncached_mem) == uncached_mem && ((uint32_t)(uintptr_t)uncached_mem & 15) == 0 && nbytes > 0),
+		"mixer_ch_set_buffer: the buffer must be uncached, 16-byte aligned and non-empty");
+
+	// Whatever ring the channel holds now (its own, or a previous loan) goes:
+	// the RSP may still read it until the queue drains.
+	if (samplebuffer_is_inited(&Mixer.ch_buf[ch])) {
+		rspq_highpri_sync();
+		ch_buf_close(ch);
+		Mixer.channels[ch].wave_uuid = 0;
+		Mixer.channels[ch].flags &= ~CH_FLAGS_STEREO_ALLOC;
+	}
+	Mixer.ext_buf[ch] = uncached_mem;
+	Mixer.ext_bytes[ch] = uncached_mem ? nbytes : 0;
+}
+
+int mixer_ch_buffer_need(int ch, waveform_t *wave) {
+	assert(ch >= 0 && ch < Mixer.num_channels);
+	if (wave->mem != NULL)
+		return 0;   // resident: plays from its own memory, no ring
+	bool vadpcm = wave->format == WAVEFORM_FORMAT_VADPCM;
+	bool stereo_vadpcm = vadpcm && wave->channels == 2;
+	// As mixer_ch_play sizes a new ring.
+	int size = ROUND_UP(mixer_calc_buffer_size(ch, wave), 16);
+	int ub = vadpcm ? mixer_vadpcm_frame_bytes(wave) : ((wave->bits / 8) * (stereo_vadpcm ? 1 : wave->channels));
+	size += mixer_margin_bytes(wave, ub);
+	size = ROUND_UP(size, 16);
+	return size + ROUND_UP(wave->state_size, 16);
 }
 
 /** @brief Apply global volume (FX16) to a channel volume (FX15). */
