@@ -34,6 +34,9 @@ static volatile struct SP_regs_s * const SP_regs = (struct SP_regs_s *)0xa404000
 /** @brief Current ucode being loaded */
 static rsp_ucode_t *cur_ucode = NULL;
 
+/** @brief See #rsp_wait_loop_min_ms in rsp.h (0 = each wait loop's own timeout). */
+uint32_t rsp_wait_loop_min_ms = 0;
+
 /**
  * @brief Wait until the SI is finished with a DMA request
  */

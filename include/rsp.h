@@ -551,8 +551,21 @@ void rsp_read_data(void* data, unsigned long size, unsigned int dmem_offset);
  *                         the application should wait for such a long time.
  * 
  */
+/**
+ * @brief Floor for every #RSP_WAIT_LOOP timeout, in milliseconds (default 0:
+ *        each loop keeps its own timeout).
+ *
+ * Wait loops (rspq_wait, rspq_syncpoint_wait, display_get, the rspq buffer
+ * switch, the mixer) report an RSP crash after their timeout, usually 200 ms
+ * of CPU time (TICKS, emulated or real). An application whose RCP frames can legitimately exceed that
+ * (heavy scenes, or two queued frames when the CPU builds ahead) raises the
+ * floor once at boot instead of crashing on a slow but healthy frame. Real
+ * hangs are still reported, only later.
+ */
+extern uint32_t rsp_wait_loop_min_ms;
+
 #define RSP_WAIT_LOOP(timeout_ms) \
-    for (uint32_t __t = TICKS_READ() + TICKS_FROM_MS(timeout_ms); \
+    for (uint32_t __t = TICKS_READ() + TICKS_FROM_MS((uint32_t)(timeout_ms) > rsp_wait_loop_min_ms ? (uint32_t)(timeout_ms) : rsp_wait_loop_min_ms); \
          TICKS_BEFORE(TICKS_READ(), __t) || (rsp_crashf("wait loop timed out (%d ms)", timeout_ms), false); \
          __rsp_check_assert(__FILE__, __LINE__, __func__))
 
