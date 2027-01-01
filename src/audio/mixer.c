@@ -1004,6 +1004,11 @@ void mixer_ch_play(int ch, waveform_t *wave)
 				memset(c->codec_state, 0, wave->state_size);
 			}
 		} else {
+			// Before the unit size: the margin is the waveform's own, not that of
+			// the block codec played here last (1024 VADPCM frames do not fit).
+			sbuf->append_units = wave->append_units;
+			if (stereo_vadpcm)
+				Mixer.ch_buf[ch+1].append_units = wave->append_units;
 			if (wave->format == WAVEFORM_FORMAT_VADPCM) {
 				samplebuffer_set_unit_bytes(sbuf, mixer_vadpcm_frame_bytes(wave));
 				if (stereo_vadpcm)
