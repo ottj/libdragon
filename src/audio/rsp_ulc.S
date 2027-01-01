@@ -583,11 +583,21 @@ synthesize:
 
   andi    t4, s2, (FLAG_DISCARD_OUTPUT >> FLAGS_SHIFT)
   bnez    t4, RSPQ_Loop
-  nop
-
   sll     fp, transform_size, 1
-  addiu   t0, fp, -1
+
   ori     s4, zero, %lo(OUTPUT)
+  beqz    s1, .subblock_scaled
+  addiu   t0, fp, -1
+  # Mono: Q1.14 to Q1.15. Saturating: a loud sample is over 1.0 after lossy coding.
+  addu    t4, s4, fp
+.subblock_scale_next:
+  lqv     $v28, 0, -16, t4
+  addiu   t4, t4, -16
+  vadd    $v28, $v28, $v28.v
+  bne     t4, s4, .subblock_scale_next
+  sqv     $v28, 0, 0, t4
+
+.subblock_scaled:
   addiu   t2, zero, -32756
   jal     DMAExec
   or      s0, zero, output_rdram
@@ -845,7 +855,7 @@ load_window_8:
 # Merge one decoded short block into the persistent 1024-sample lap layout.
 # Exactly size samples are staged in OUTPUT. LAP receives the remaining old
 # state followed by the unused decoded samples, both stored backwards.
-# Inputs: s7 = size, s1 = mono output shift (0 or 1).
+# Input: s7 = size. The output is scaled by the caller.
 # Clobbers: k0, t9, t8, t7, t6, t5, fp, t4.
 
 #define available       $26
@@ -878,7 +888,6 @@ reshuffle_lap:
   lh      sample, -2(lap_src)
   addiu   samples_left, samples_left, -1
   addiu   lap_src, lap_src, -2
-  sllv    sample, sample, $17
   sh      sample, 0(output_dst)
   bnez    samples_left, .reshuffle_output_lap
   addiu   output_dst, output_dst, 2
@@ -891,7 +900,6 @@ reshuffle_lap:
   lh      sample, 0(decoded_src)
   addiu   decoded_src, decoded_src, 2
   addiu   samples_left, samples_left, -1
-  sllv    sample, sample, $17
   sh      sample, 0(output_dst)
   bnez    samples_left, .reshuffle_output_decoded
   addiu   output_dst, output_dst, 2
@@ -974,8 +982,8 @@ lap_prefix:
   lqv     $v27, 0, 0, transform_ptr
   bne     $16, one, .lap_prefix_store
   nop
-  vaddc   $v28, $v28, $v28.v
-  vaddc   $v27, $v27, $v27.v
+  vadd    $v28, $v28, $v28.v
+  vadd    $v27, $v27, $v27.v
 
 .lap_prefix_store:
   sqv     $v28, 0, 0, output_ptr
@@ -1054,8 +1062,8 @@ lap_windowed:
   vadd    $v20, $v20, $v20.v
   bne     $16, one, .lap_windowed_store
   vadd    $v19, $v19, $v19.v
-  vaddc   $v20, $v20, $v20.v
-  vaddc   $v19, $v19, $v19.v
+  vadd    $v20, $v20, $v20.v
+  vadd    $v19, $v19, $v19.v
 
 .lap_windowed_store:
 
